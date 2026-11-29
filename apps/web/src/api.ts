@@ -1,5 +1,6 @@
 import {
   accountActionKindSchema,
+  apiTokenKindSchema,
   appPairingStatusSchema,
   accountActionStateSchema,
   attemptStateSchema,
@@ -25,6 +26,9 @@ import {
   type AutoResetRule,
   type Settings,
   type SubmitInput,
+  type UsageAction,
+  type UsageView,
+  type WebErrorPlace,
 } from "@headroom/core/contracts";
 import {
   metricSchema,
@@ -102,15 +106,21 @@ const tokenSchema = z.object({
   expiresAt: z.number().nullable(),
   /** `refresh` lets the device change Refresh Every; every token can read. */
   scopes: z.array(z.enum(["read", "refresh"])),
+  /** Devices lists `device` tokens and Agents lists `agent` tokens. An older server sends none. */
+  kind: apiTokenKindSchema.default("device"),
 });
 const pairingSchema = z.object({
   name: z.string(),
   status: appPairingStatusSchema,
   expiresAt: z.number(),
 });
-const tokensSchema = z.object({ tokens: z.array(tokenSchema) });
+const tokensSchema = z.object({
+  tokens: z.array(tokenSchema),
+  /** Null when the server has no public URL; the browser then uses its own origin. */
+  mcpUrl: z.string().nullable().default(null),
+});
 
-/** Two synthetic linked devices for Demo Mode. Their starts are made up and match no key. */
+/** Two synthetic linked devices and one agent for Demo Mode. Their starts are made up and match no key. */
 function demoTokens(now: number): ApiToken[] {
   const day = 86_400_000;
   return [
@@ -123,6 +133,7 @@ function demoTokens(now: number): ApiToken[] {
       lastUsedAt: now - 4 * 60_000,
       expiresAt: null,
       scopes: ["read", "refresh"],
+      kind: "device",
     },
     {
       id: "demo-token-desk",
@@ -133,6 +144,18 @@ function demoTokens(now: number): ApiToken[] {
       lastUsedAt: now - 3 * day,
       expiresAt: null,
       scopes: ["read"],
+      kind: "device",
+    },
+    {
+      id: "demo-token-agent",
+      name: "Claude Code",
+      prefix: "hr_",
+      start: "hr_Demo9vLc",
+      createdAt: now - 5 * day,
+      lastUsedAt: now - 20 * 60_000,
+      expiresAt: null,
+      scopes: ["read"],
+      kind: "agent",
     },
   ];
 }
@@ -141,6 +164,8 @@ const createdTokenSchema = z.object({
   id: z.string(),
   name: z.string().nullable(),
   key: z.string(),
+  /** Null when the server has no public URL; the browser then uses its own origin. */
+  mcpUrl: z.string().nullable().default(null),
 });
 const meSchema = z.object({ id: z.string(), name: z.string(), email: z.string() });
 const providersSchema = z.object({
@@ -232,6 +257,12 @@ const exchangeRatesSchema = z.object({
   error: z.string().nullable(),
 });
 export type ExchangeRatesPayload = z.infer<typeof exchangeRatesSchema>;
+
+/** The running version and a newer release, when there is one. */
+const versionSchema = z.object({
+  version: z.string(),
+  update: z.object({ version: z.string(), notesUrl: z.url() }).nullable(),
+});
 
 const overviewSchema = z.object({
   connections: z.array(overviewConnectionSchema),
@@ -378,6 +409,30 @@ async function request<T>(
 }
 
 export const api = {
+  /** The maintainer receives the message anonymously with the Headroom version. */
+  sendFeedback: (message: string) => request("POST", "/api/feedback", z.undefined(), { message }),
+  /** Fire and forget: the usage count of a view. A failure is not worth a word. */
+  markView: (view: UsageView): Promise<void> =>
+    request("POST", "/api/usage/view", z.undefined(), { view }).then(
+      () => undefined,
+      () => undefined,
+    ),
+  /** Fire and forget: a caught error's class and stack. The server keeps only cleaned frames. */
+  reportError: (type: string, where: WebErrorPlace, stack: string): Promise<void> =>
+    request("POST", "/api/usage/error", z.undefined(), {
+      type: type.slice(0, 100),
+      where,
+      stack: stack.slice(0, 16_000),
+    }).then(
+      () => undefined,
+      () => undefined,
+    ),
+  /** Fire and forget: the usage count of an owner press. */
+  markAction: (action: UsageAction): Promise<void> =>
+    request("POST", "/api/usage/action", z.undefined(), { action }).then(
+      () => undefined,
+      () => undefined,
+    ),
   channels: () => request("GET", "/api/delivery/channels", channelListSchema),
   createChannel: (channel: NewChannel) =>
     request("POST", "/api/delivery/channels", channelCreatedSchema, channel),
@@ -423,6 +478,7 @@ export const api = {
   ),
   // Reading rates and asking the server to fetch them again touch no account, so Demo Mode allows both.
   exchangeRates: () => request("GET", "/api/exchange-rates", exchangeRatesSchema),
+  version: () => request("GET", "/api/version", versionSchema),
   refreshExchangeRates: () => request("POST", "/api/exchange-rates/refresh", exchangeRatesSchema),
   wallet: () => request("GET", "/api/wallet", walletSchema),
   setCost: changesAccount((connectionId: string, cost: Cost) =>
@@ -442,10 +498,10 @@ export const api = {
   ),
   tokens: () =>
     demoOn()
-      ? Promise.resolve({ tokens: demoTokens(Date.now()) })
+      ? Promise.resolve({ tokens: demoTokens(Date.now()), mcpUrl: null })
       : request("GET", "/api/tokens", tokensSchema),
-  createToken: changesAccount((name: string, refresh: boolean) =>
-    request("POST", "/api/tokens", createdTokenSchema, { name, refresh }),
+  createToken: changesAccount((name: string, refresh: boolean, kind: ApiToken["kind"] = "device") =>
+    request("POST", "/api/tokens", createdTokenSchema, { name, refresh, kind }),
   ),
   revokeToken: changesAccount((id: string) =>
     request(

@@ -1,3 +1,9 @@
+import {
+  MIN_WINDOWS,
+  planFitOf,
+  type FitVerdict,
+  type PlanFit,
+} from "@headroom/view-model/analytics";
 import { useRef, useState, type PointerEvent, type ReactNode, type RefObject } from "react";
 
 import { BrandMark } from "../../icons.tsx";
@@ -32,10 +38,6 @@ const views = [
   { value: "actions", label: "建议" },
 ] as const;
 
-/** Verdict thresholds. */
-const HIT_SHARE = 0.3; // share of windows at the limit that makes a plan too small
-const ROOM_AVG = 45; // average peak under this, with no heavy locking, means room to spare
-
 /** Action thresholds. */
 const MIN_BLOCKED_HOURS = 8; // locked working hours in 30 days before a change is worth making
 const SIBLING_ROOM_MAX = 80; // a sibling takes work only if it stayed under this while the account was locked
@@ -45,9 +47,6 @@ const DOWNSIZE_PRICE = 50; // dollars a month
 const CANCEL_AVG = 25;
 /** A plan whose busiest window came this close to the limit is never called too big. */
 const DOWNSIZE_MAX_PEAK = 90;
-
-/** Complete windows an account needs before a plan is called too small or too big. */
-const MIN_WINDOWS = 2;
 
 const spanMs = 90 * 24 * hour;
 const monthNames = [
@@ -65,13 +64,12 @@ const monthNames = [
   "12月",
 ] as const;
 
-const verdicts = [
-  { glyph: "↑", word: "偏小" },
-  { glyph: "✓", word: "合适" },
-  { glyph: "↓", word: "有富余" },
-  { glyph: "·", word: "历史不足" },
-] as const;
-type VerdictIndex = 0 | 1 | 2 | 3;
+const verdicts = {
+  too_small: { glyph: "↑", word: "偏小" },
+  fits: { glyph: "✓", word: "合适" },
+  room_to_spare: { glyph: "↓", word: "有富余" },
+  thin: { glyph: "·", word: "历史不足" },
+} as const satisfies Record<FitVerdict, { readonly glyph: string; readonly word: string }>;
 
 /** How a history's unit reads in a sentence: counted, per unit, and for the one running now. */
 const unitWords = {
@@ -86,68 +84,20 @@ function money(value: number): string {
 
 // ---------------------------------------------------------------- history
 
-interface Cell {
-  readonly start: number;
-  readonly end: number;
-  readonly peak: number;
-  readonly hours: number;
-  readonly hit: boolean;
-}
-
-interface History {
+interface History extends PlanFit {
   readonly account: AccountSeries;
-  readonly unit: "week" | "month" | "window";
-  readonly cells: readonly Cell[];
-  readonly hits: number;
-  readonly average: number;
-  readonly highest: number;
-  readonly locked: number;
-  /** Dollars a month left unused at the average peak. Null when the account has no price. */
-  readonly unused: number | null;
-  readonly verdict: VerdictIndex;
 }
 
 function historyOf(account: AccountSeries, now: number): History | null {
-  const limit = account.story.primary;
-  const cells = limit.past
-    .filter((window) => window.end > now - spanMs && window.end <= now)
-    .map((window) => ({
-      start: window.start,
-      end: window.end,
-      peak: Math.round(window.peak),
-      hours: window.hoursAtLimit,
-      hit: window.limitHitAt !== null || window.peak >= 100,
-    }));
-  if (cells.length === 0) return null;
-  const hits = cells.filter((cell) => cell.hit).length;
-  const average = Math.round(cells.reduce((total, cell) => total + cell.peak, 0) / cells.length);
-  const cost = account.story.monthlyCost;
-  const verdict: VerdictIndex =
-    cells.length < MIN_WINDOWS
-      ? 3
-      : hits / cells.length >= HIT_SHARE
-        ? 0
-        : average < ROOM_AVG
-          ? 2
-          : 1;
-  return {
-    account,
-    unit: limit.kind === "weekly" ? "week" : limit.kind === "cycle" ? "month" : "window",
-    cells,
-    hits,
-    average,
-    highest: Math.max(...cells.map((cell) => cell.peak)),
-    locked: Math.round(cells.reduce((total, cell) => total + cell.hours, 0)),
-    unused: cost === null ? null : (cost * (100 - average)) / 100,
-    verdict,
-  };
+  const fit = planFitOf(account.story, now, spanMs);
+  return fit === null ? null : { account, ...fit };
 }
 
 function compareHistory(a: History, b: History): number {
   return b.hits - a.hits || b.average - a.average || a.account.label.localeCompare(b.account.label);
 }
 
-function Verdict(props: { readonly verdict: VerdictIndex }) {
+function Verdict(props: { readonly verdict: FitVerdict }) {
   const verdict = verdicts[props.verdict];
   return (
     <span className="fit-verdict" data-v={props.verdict}>
@@ -187,15 +137,15 @@ function Tile(props: {
 }
 
 function observation(history: History): string {
-  const { hits, cells, average, highest, locked } = history;
+  const { hits, windows, average, highest, lockedHours } = history;
   const unit = unitWords[history.unit].count;
-  if (history.verdict === 0) {
-    return `${cells.length}${unit}中有${hits}${unit}触达上限。更大的套餐本可避免约${locked}小时的锁定。`;
+  if (history.verdict === "too_small") {
+    return `${windows.length}${unit}中有${hits}${unit}触达上限。更大的套餐本可避免约${lockedHours}小时的锁定。`;
   }
-  if (history.verdict === 2) {
+  if (history.verdict === "room_to_spare") {
     return `峰值平均${average}%，最高${highest}%。若有更小的套餐，应该也够用。`;
   }
-  return `峰值平均${average}%。${cells.length}${unit}中有${hits}${unit}触达上限。套餐大小合适。`;
+  return `峰值平均${average}%。${windows.length}${unit}中有${hits}${unit}触达上限。套餐大小合适。`;
 }
 
 /** Peak per window as columns: danger where it hit the limit, a dashed average, the limit line, the current window outlined. */
@@ -215,7 +165,7 @@ function PeakColumns(props: {
   const base = top + plotHeight;
   const plotWidth = width - right;
   const columns = [
-    ...history.cells.map((cell) => ({ ...cell, current: false })),
+    ...history.windows.map((cell) => ({ ...cell, current: false })),
     {
       start: limit.start,
       end: now,
@@ -344,17 +294,17 @@ function HistoryPanel(props: {
         <Tile
           label="触达上限"
           value={String(history.hits)}
-          small={`共${history.cells.length}${unitWords[unit].count}`}
+          small={`共${history.windows.length}${unitWords[unit].count}`}
         />
         <Tile
           label="锁定"
-          value={history.locked > 0 ? `${history.locked}小时` : "无"}
+          value={history.lockedHours > 0 ? `${history.lockedHours}小时` : "无"}
           small="90天内"
         />
-        {history.unused === null ? (
+        {history.unusedUsd === null ? (
           <Tile label="未用" value="未知" small="未设置价格" />
         ) : (
-          <Tile label="未用" value={`~${money(history.unused)}`} small="每月，估算" />
+          <Tile label="未用" value={`~${money(history.unusedUsd)}`} small="每月，估算" />
         )}
       </div>
       <p className="fit-sec">
@@ -466,7 +416,7 @@ function HistoryGrid(props: {
                   {months.map((at) => (
                     <line key={at} className="fit-month" x1={x(at)} x2={x(at)} y1={0} y2="100%" />
                   ))}
-                  {history.cells.map((cell) => {
+                  {history.windows.map((cell) => {
                     const xa = x(Math.max(cell.start, from)) + 1;
                     const xb = x(Math.min(cell.end, props.now)) - 1;
                     const title = `${account.label} · 始于${shortDate(cell.start)}的窗口`;
@@ -533,22 +483,22 @@ function HistoryGrid(props: {
 function summaryLine(history: History): { readonly big: string; readonly cap: string } {
   const label = history.account.label;
   const unit = unitWords[history.unit].count;
-  if (history.verdict === 3) {
+  if (history.verdict === "thin") {
     return {
       big: `${label}：历史记录不足`,
       cap: `至少需要${MIN_WINDOWS}个完整窗口才能判断套餐`,
     };
   }
   const unused =
-    history.unused === null
+    history.unusedUsd === null
       ? history.account.story.priceNote
-      : `每月${dollars(history.account.story.monthlyCost ?? 0)}中约${money(history.unused)}未使用（估算）`;
+      : `每月${dollars(history.account.story.monthlyCost ?? 0)}中约${money(history.unusedUsd)}未使用（估算）`;
   return {
     big:
       history.hits > 0
-        ? `${label} 在${history.cells.length}${unit}中有${history.hits}${unit}触达上限`
-        : `${label} 在${history.cells.length}${unit}中从未触达上限`,
-    cap: `平均峰值${history.average}%，锁定${history.locked}小时，${unused}`,
+        ? `${label} 在${history.windows.length}${unit}中有${history.hits}${unit}触达上限`
+        : `${label} 在${history.windows.length}${unit}中从未触达上限`,
+    cap: `平均峰值${history.average}%，锁定${history.lockedHours}小时，${unused}`,
   };
 }
 
@@ -1170,21 +1120,21 @@ export function PlanFitCard(props: { readonly series: Series }) {
 
 /** The History view's headline, worst plan first: how many plans are too small and how many have room. */
 function historyLine(rows: readonly History[]): { readonly big: string; readonly cap: string } {
-  if (!rows.some((row) => row.verdict !== 3)) {
+  if (!rows.some((row) => row.verdict !== "thin")) {
     return {
       big: "历史记录不足",
       cap: `套餐适配需要某个账户至少有${MIN_WINDOWS}个完整窗口`,
     };
   }
-  const small = rows.filter((row) => row.verdict === 0).length;
-  const room = rows.filter((row) => row.verdict === 2).length;
+  const small = rows.filter((row) => row.verdict === "too_small").length;
+  const room = rows.filter((row) => row.verdict === "room_to_spare").length;
   const worst = rows[0];
   return {
     big: `${small}个套餐偏小，${room}个有富余`,
     cap:
       worst === undefined || worst.hits === 0
         ? "90天内没有账户触达上限"
-        : `${worst.account.label} 在${worst.cells.length}${unitWords[worst.unit].count}中有${worst.hits}${unitWords[worst.unit].count}触达上限`,
+        : `${worst.account.label} 在${worst.windows.length}${unitWords[worst.unit].count}中有${worst.hits}${unitWords[worst.unit].count}触达上限`,
   };
 }
 

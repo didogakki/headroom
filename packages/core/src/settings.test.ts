@@ -24,6 +24,7 @@ describe("settings", () => {
       walletCurrency: null,
       historyRetentionDays: 90,
       accountActions: false,
+      usageStats: false,
       providers: {},
       notifications: {
         kinds: kindSwitches(true),
@@ -38,6 +39,12 @@ describe("settings", () => {
     expect(nearestRefreshMinutes(600)).toBe(10);
     expect(nearestRefreshMinutes(1500)).toBe(30);
     expect(nearestRefreshMinutes(86_400)).toBe(30);
+  });
+
+  test("usage stats stay off for stored settings from earlier versions and preserve opt-in", () => {
+    const defaults = defaultSettings(900);
+    expect(mergeSettings({ clock: "12h" }, defaults).usageStats).toBe(false);
+    expect(mergeSettings({ usageStats: true }, defaults).usageStats).toBe(true);
   });
 
   test("provider display choices keep valid entries and drop an invalid document", () => {

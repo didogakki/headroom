@@ -12,8 +12,18 @@ import { useDevicePrefs } from "../lib/device-prefs.ts";
 import { isDemoSite } from "../lib/site.ts";
 import { useSettings } from "../lib/settings.tsx";
 import type { SettingsPatch } from "../lib/settings-store.ts";
+import {
+  AgentIcon,
+  BellIcon,
+  EyeIcon,
+  GearIcon,
+  KeyIcon,
+  LinkIcon,
+  MessageIcon,
+  PlugIcon,
+  ResetIcon,
+} from "../icons.tsx";
 import { zhMessage } from "../lib/zh.ts";
-import { BellIcon, EyeIcon, GearIcon, KeyIcon, LinkIcon, PlugIcon, ResetIcon } from "../icons.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import { ErrorNotice } from "../ui/error-notice.tsx";
 import { Segmented } from "../ui/segmented.tsx";
@@ -21,9 +31,11 @@ import { Select } from "../ui/select.tsx";
 import { Sk } from "../ui/skeleton.tsx";
 import { SlideSwap, type SwapDirection } from "../ui/slide-swap.tsx";
 import { Tabs } from "../ui/tabs.tsx";
+import { AgentsTab } from "./agents-tab.tsx";
 import { AutomationsTab } from "./automations-tab.tsx";
 import { DevicesTab } from "./devices-tab.tsx";
 import { ChannelsTab } from "./delivery/tab.tsx";
+import { FeedbackForm } from "./feedback-form.tsx";
 import { ExchangeRatesSection } from "./exchange-rates-section.tsx";
 import { ProviderCards } from "./provider-cards.tsx";
 import { ProvidersTab } from "./providers-tab.tsx";
@@ -140,7 +152,9 @@ const sections = [
   { value: "automations", label: "自动化", icon: <ResetIcon /> },
   { value: "channels", label: "渠道", icon: <LinkIcon /> },
   { value: "devices", label: "设备", icon: <KeyIcon /> },
+  { value: "agents", label: "AI 助手", icon: <AgentIcon /> },
   { value: "privacy", label: "隐私", icon: <EyeIcon /> },
+  { value: "feedback", label: "反馈", icon: <MessageIcon /> },
 ] as const;
 
 const tabs = sections.map((section) => ({
@@ -274,6 +288,21 @@ function Privacy() {
           onChange={prefs.setDemo}
         />
       )}
+    </Section>
+  );
+}
+
+/** A server setting, so it sits apart from the device switches above it. */
+function UsageStats(props: { readonly change: (patch: SettingsPatch) => void }) {
+  const { settings } = useSettings();
+  return (
+    <Section title="使用统计">
+      <SwitchRow
+        title="共享使用统计"
+        note="仅发送匿名统计，不含账户数据。"
+        checked={settings.usageStats}
+        onChange={(usageStats) => props.change({ usageStats })}
+      />
     </Section>
   );
 }
@@ -466,6 +495,8 @@ function AccountActions(props: { readonly change: (patch: SettingsPatch) => void
 /** The owner's preferences, in tabs. Every change applies at once and is saved by the settings store. */
 export function SettingsDialog(props: {
   readonly open: boolean;
+  /** The tab shown each time the dialog opens. */
+  readonly openOn: SettingsTab;
   /** Providers with a connected account, in the saved order. */
   readonly providers: readonly Provider[];
   /** The accounts the Automations tab lists; null until the overview loads. */
@@ -477,16 +508,16 @@ export function SettingsDialog(props: {
   const store = useSettings();
   const { loaded, loadFailed } = store;
   const [retrying, setRetrying] = useState(false);
-  const [tab, setTab] = useState<SettingsTab>("general");
+  const [tab, setTab] = useState<SettingsTab>(props.openOn);
   const [direction, setDirection] = useState<SwapDirection>("swap");
   const [wasOpen, setWasOpen] = useState(props.open);
   const panelId = useId();
   const narrow = useNarrow();
   const { demo } = useDevicePrefs();
-  // The dialog opens on General every time.
+  // The dialog opens on the tab that asked for it every time.
   if (props.open !== wasOpen) {
     setWasOpen(props.open);
-    if (props.open) setTab("general");
+    if (props.open) setTab(props.openOn);
   }
   const retry = (): void => {
     setRetrying(true);
@@ -549,7 +580,14 @@ export function SettingsDialog(props: {
               ) : null}
               {tab === "channels" ? <ChannelsTab /> : null}
               {props.open && tab === "devices" ? <DevicesTab key={String(demo)} /> : null}
-              {tab === "privacy" ? <Privacy /> : null}
+              {props.open && tab === "agents" ? <AgentsTab key={String(demo)} /> : null}
+              {tab === "privacy" ? (
+                <>
+                  <Privacy />
+                  <UsageStats change={change} />
+                </>
+              ) : null}
+              {tab === "feedback" ? <FeedbackForm /> : null}
             </SlideSwap>
           </div>
         </WaitingContext>

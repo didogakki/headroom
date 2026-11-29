@@ -9,6 +9,7 @@ import {
   displayCurrencyOf,
   emptyBook,
   monthlyOf,
+  monthlyUsd,
   providerSpend,
   suggestPrices,
   summarize,
@@ -62,6 +63,25 @@ describe("monthlyOf", () => {
   });
 });
 
+describe("monthlyUsd", () => {
+  test("a USD price is dollars", () => {
+    expect(monthlyUsd(paid(usd(20)), null, false)).toEqual({ usd: 20, note: "" });
+  });
+
+  test("a free plan is a known zero", () => {
+    expect(monthlyUsd({ kind: "free" }, null, false)).toEqual({ usd: 0, note: "" });
+  });
+
+  test("an unset price, a failed Wallet and a missing rate are unknown with a reason", () => {
+    expect(monthlyUsd(null, null, false)).toEqual({ usd: null, note: "Price not set" });
+    expect(monthlyUsd(paid(usd(20)), null, true)).toEqual({ usd: null, note: "Price unavailable" });
+    expect(monthlyUsd(paid(inr(1000)), {}, false)).toEqual({
+      usd: null,
+      note: "Price in INR, no rate",
+    });
+  });
+});
+
 const read = (provider: "claude" | "cursor" | "vercel_ai_gateway", key: string, text: string) =>
   usageSpendOf(connection(provider, { metrics: [spend(key, text)] }));
 
@@ -107,9 +127,10 @@ describe("usageSpendOf", () => {
 });
 
 describe("suggestPrices", () => {
-  test("Claude max offers both Max plans, 5x first", () => {
-    expect(suggestPrices("claude", "max").map((item) => item.label)).toEqual(["Max 5x", "Max 20x"]);
-    expect(suggestPrices("claude", "Max 20x").map((item) => item.label)[0]).toBe("Max 20x");
+  test("Claude max offers Max first, then Ultra", () => {
+    expect(suggestPrices("claude", "max").map((item) => item.label)).toEqual(["Max", "Ultra"]);
+    expect(suggestPrices("claude", "ultra").map((item) => item.label)).toEqual(["Ultra"]);
+    expect(suggestPrices("claude", "Max 20x").map((item) => item.label)[0]).toBe("Ultra");
   });
 
   test("matching is case-insensitive and loose", () => {

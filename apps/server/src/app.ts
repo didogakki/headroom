@@ -24,11 +24,15 @@ import { connectionRoutes } from "./routes/connections.ts";
 import { deliveryRoutes } from "./routes/delivery.ts";
 import { exchangeRateRoutes } from "./routes/exchange-rates.ts";
 import { orderRoutes } from "./routes/order.ts";
+import { mcpRoutes } from "./routes/mcp.ts";
+import { createSharedHistory } from "./read-model.ts";
 import { historyRoutes } from "./routes/history.ts";
 import { overviewRoutes } from "./routes/overview.ts";
 import { providerRoutes } from "./routes/providers.ts";
 import { noticeRoutes } from "./routes/notices.ts";
 import { settingsRoutes } from "./routes/settings.ts";
+import { usageRoutes } from "./routes/usage.ts";
+import { reportOf } from "./telemetry-exceptions.ts";
 import { walletRoutes } from "./routes/wallet.ts";
 import {
   isRootImage,
@@ -44,6 +48,7 @@ export function createApp(ctx: AppContext): Hono {
 
   app.onError((error, c) => {
     ctx.log("error", `${c.req.method} ${c.req.path}: ${error.name}`);
+    ctx.telemetry.captureException(reportOf(error, `request ${c.req.method}`, "server"));
     return c.json({ error: "internal_error" }, 500);
   });
 
@@ -85,6 +90,10 @@ export function createApp(ctx: AppContext): Hono {
   api.route("/app/v1/pair", appPairRoutes(ctx, addressOf));
   api.use("/app/v1/*", requireApiToken(ctx, addressOf));
   api.route("/app/v1", appRoutes(ctx));
+  const history = createSharedHistory();
+  // Its own failure window: an agent retrying a revoked token must not lock the Mac app out.
+  api.use("/mcp", requireApiToken(ctx, addressOf));
+  api.route("/mcp", mcpRoutes(ctx, history));
 
   api.use(
     cors({
@@ -127,15 +136,21 @@ export function createApp(ctx: AppContext): Hono {
   api.route("/connections", connectionRoutes(ctx));
   api.route("/attempts", attemptRoutes(ctx));
   api.route("/overview", overviewRoutes(ctx));
-  api.route("/history", historyRoutes(ctx));
+  api.route("/history", historyRoutes(ctx, history));
   api.route("/order", orderRoutes(ctx));
   api.route("/settings", settingsRoutes(ctx));
   api.route("/notices", noticeRoutes(ctx));
   api.route("/delivery", deliveryRoutes(ctx));
   api.route("/exchange-rates", exchangeRateRoutes(ctx));
   api.route("/wallet", walletRoutes(ctx));
+  api.get("/version", requireSession(ctx), async (c) => c.json(await ctx.releases.view()));
+  api.route("/", usageRoutes(ctx));
 
   app.route("/api", api);
+  // An unknown API path is an API error, not a client-side route for the web UI.
+  app.all("/api/*", (c) => c.json({ error: "not_found" }, 404));
+  // Headroom offers no OAuth: an MCP client's discovery probe gets 404, not the web UI's index page.
+  app.get("/.well-known/*", (c) => c.json({ error: "not_found" }, 404));
 
   // Built web UI, when present: static assets, then index.html for client-side routes.
   const web = resolveWebAssets(ctx.config.webDir);

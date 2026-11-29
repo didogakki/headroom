@@ -28,9 +28,11 @@ import {
   LeaseStore,
   openDatabase,
   OrderStore,
+  type Provider,
   NoticeReadStore,
   SettingsStore,
   SnapshotStore,
+  splitLabel,
   upgradeIdentities,
   WalletStore,
 } from "@headroom/core";
@@ -43,6 +45,16 @@ import { deriveNotifications, expiringTopUps } from "@headroom/view-model/notifi
 
 import { PairingService } from "./pairing.ts";
 import { createRegistry } from "./registry.ts";
+import { ReleaseNotice } from "./release-notice.ts";
+import {
+  fileWatermark,
+  loadOrCreateInstallId,
+  TelemetryService,
+  type TelemetryOptions,
+} from "./telemetry.ts";
+import { activityFacts } from "./telemetry-facts.ts";
+import { detectInstall } from "./update.ts";
+import { version } from "./version.ts";
 
 /** Everything the routes need, built once at start or once per test. */
 export interface AppContext {
@@ -79,6 +91,10 @@ export interface AppContext {
   readonly dispatcher: NotificationDispatcher;
   /** The Wallet's exchange rates, fetched from the ECB via Frankfurter. Started in index.ts, like the scheduler. */
   readonly exchangeRates: ExchangeRateService;
+  /** Anonymous usage pings (ADR 0007). Started in index.ts; routes mark what the owner opened. */
+  readonly telemetry: TelemetryService;
+  /** The newest release, for the dashboard's update notice. */
+  readonly releases: ReleaseNotice;
   /** Outgoing HTTP for notification senders and exchange rates. */
   readonly fetch: Fetch;
   /** Origins allowed for CORS, Better Auth and frame-ancestors. Always includes the base URL. */
@@ -105,6 +121,10 @@ export interface BootstrapOptions {
   readonly fetch?: Fetch;
   /** Builds notification events from the overview. */
   readonly derive?: DeriveNotifications;
+  /** Override the PostHog project key; tests pass "" so nothing reaches PostHog. */
+  readonly telemetryKey?: string;
+  /** Override the install ID and watermark files; tests keep them in memory. */
+  readonly telemetryState?: Pick<TelemetryOptions, "installId" | "watermark">;
   /** Disconnect waits this long for a collection in flight; tests shorten it. Default 30 seconds. */
   readonly disconnectWaitMs?: number;
   readonly now?: () => Date;
@@ -117,7 +137,13 @@ export interface BootstrapOptions {
  */
 export function bootstrap(options: BootstrapOptions): AppContext {
   const { config } = options;
-  const log = options.log ?? (() => undefined);
+  const baseLog = options.log ?? (() => undefined);
+  // Error lines are also counted by class for the usage stats, once the service exists below.
+  const errors: { count?: (message: string) => void } = {};
+  const log: AppContext["log"] = (level, message) => {
+    baseLog(level, message);
+    if (level === "error") errors.count?.(message);
+  };
   const databasePath = options.databasePath ?? join(config.dataDir, "headroom.db");
   // The database holds sessions and sealed credentials: only the app user may list its folder.
   if (databasePath !== ":memory:")
@@ -194,6 +220,29 @@ export function bootstrap(options: BootstrapOptions): AppContext {
     events: accountEvents,
     actions,
   });
+  const telemetry = new TelemetryService({
+    version,
+    fetch: fetchFn,
+    now,
+    enabled: () => config.telemetry && settings.get().usageStats,
+    installId:
+      options.telemetryState?.installId ?? memo(() => loadOrCreateInstallId(config.dataDir)),
+    watermark: options.telemetryState?.watermark ?? fileWatermark(config.dataDir),
+    facts: (since) => ({
+      platform: process.platform,
+      arch: process.arch,
+      install: detectInstall(process.execPath, existsSync("/.dockerenv")),
+      accounts: accountsPerProvider(connections.list()),
+      plans: plansPerProvider(connections.list()),
+      enabledProviders: config.enabledProviders,
+      latestVersion: releases.known(),
+      ...activityFacts(sqlite, settings.get(), since),
+    }),
+    ...(options.telemetryKey === undefined ? {} : { key: options.telemetryKey }),
+    log,
+  });
+  errors.count = (message) => telemetry.countError(message);
+  const releases = new ReleaseNotice({ version, fetch: fetchFn, now });
   const context: Omit<AppContext, "dispatcher" | "exchangeRates"> = {
     config,
     db,
@@ -227,6 +276,8 @@ export function bootstrap(options: BootstrapOptions): AppContext {
     autoReset,
     channels,
     deliveries,
+    telemetry,
+    releases,
     fetch: fetchFn,
     trustedOrigins,
     now,
@@ -249,6 +300,69 @@ export function bootstrap(options: BootstrapOptions): AppContext {
   });
   const exchangeRates = new ExchangeRateService({ fetch: fetchFn, now, log });
   return { ...context, dispatcher, exchangeRates };
+}
+
+/** Linked accounts per provider, for the daily usage ping. */
+function accountsPerProvider(
+  rows: readonly { readonly provider: string }[],
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const row of rows) counts[row.provider] = (counts[row.provider] ?? 0) + 1;
+  return counts;
+}
+
+/** Plan words a provider label may carry. Anything else, such as a workspace name, is dropped. */
+const planWords = new Set([
+  "free",
+  "go",
+  "plus",
+  "pro",
+  "max",
+  "team",
+  "teams",
+  "business",
+  "enterprise",
+  "edu",
+  "starter",
+  "standard",
+  "ultra",
+  "premium",
+  "supergrok",
+  "heavy",
+  "individual",
+  "hobby",
+]);
+
+/** A label's plan reduced to known tier words and multipliers, such as `max_20x`, or `other`. */
+export function planTier(provider: Provider, label: string): string {
+  const { plan } = splitLabel(provider, label);
+  if (plan === null) return "none";
+  const words = plan
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => planWords.has(word) || /^\d{1,3}x$/.test(word));
+  return words.length === 0 ? "other" : words.join("_");
+}
+
+/** Linked accounts per provider and plan tier, for the daily usage stats. */
+function plansPerProvider(
+  rows: readonly { readonly provider: Provider; readonly label: string }[],
+): { provider: string; plan: string; count: number }[] {
+  const counts = new Map<string, { provider: string; plan: string; count: number }>();
+  for (const row of rows) {
+    const plan = planTier(row.provider, row.label);
+    const key = `${row.provider}:${plan}`;
+    const seen = counts.get(key);
+    if (seen) seen.count += 1;
+    else counts.set(key, { provider: row.provider, plan, count: 1 });
+  }
+  return [...counts.values()];
+}
+
+/** Run `make` on the first call only, so the install ID file is touched only when a ping is sent. */
+function memo<T>(make: () => T): () => T {
+  let value: { readonly v: T } | null = null;
+  return () => (value ??= { v: make() }).v;
 }
 
 /** Whether the database holds anything sealed with the master key. */

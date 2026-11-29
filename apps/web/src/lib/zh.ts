@@ -430,6 +430,8 @@ const messages: Readonly<Record<string, string>> = {
   "Request failed": "请求失败",
   "Failed to fetch": "无法连接到服务器。",
   "Load failed": "无法连接到服务器。",
+  "Price unavailable": "价格不可用",
+  "Price not set": "未设置价格",
 };
 
 /** A message the client or the view-model wrote in English (a refusal, a failed request), in Chinese. */
@@ -438,5 +440,7 @@ export function zhMessage(message: string): string {
   if (known !== undefined) return known;
   const failed = /^Request failed \((\d+)\)$/.exec(message);
   if (failed?.[1] !== undefined) return `请求失败(${failed[1]})`;
+  const missingRate = /^Price in ([A-Z]{3}), no rate$/.exec(message);
+  if (missingRate?.[1] !== undefined) return `价格以 ${missingRate[1]} 计，无汇率`;
   return message;
 }

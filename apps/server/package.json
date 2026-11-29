@@ -13,7 +13,8 @@
     "@headroom/connector-vercel-ai-gateway": "workspace:*",
     "@headroom/core": "workspace:*",
     "@headroom/view-model": "workspace:*",
-    "hono": "4.13.13",
+    "@modelcontextprotocol/server": "2.4.0",
+    "hono": "4.13.16",
     "zod": "4.6.7"
   }
 }

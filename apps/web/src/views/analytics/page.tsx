@@ -1,8 +1,8 @@
 import { memo, useMemo, useState, type ReactNode } from "react";
 
-import { convert } from "@headroom/view-model/wallet-money";
+import { buildAnalytics } from "@headroom/view-model/analytics";
 import { demoHistory } from "@headroom/view-model/history-demo";
-import { monthlyOf } from "@headroom/view-model/wallet";
+import { monthlyUsd } from "@headroom/view-model/wallet";
 import { demoWallet } from "@headroom/view-model/wallet-demo";
 
 import { LoadFailed, NoAccounts } from "../../dashboard/states.tsx";
@@ -11,13 +11,13 @@ import { useExchangeRates } from "../../lib/exchange-rates.ts";
 import { useNow } from "../../lib/now.ts";
 import { useSettings } from "../../lib/settings.tsx";
 import { useWallet } from "../../lib/wallet-store.ts";
+import { zhMessage } from "../../lib/zh.ts";
 import { ErrorNotice } from "../../ui/error-notice.tsx";
 import { Tabs } from "../../ui/tabs.tsx";
 import type { ViewProps } from "../props.ts";
 import { AccountFilter } from "./common.tsx";
 import { fitLine, PlanFitCard } from "./fit.tsx";
 import { Head, TabFace } from "./head.tsx";
-import { buildAnalytics } from "./model.ts";
 import { nowLine, RightNowCard } from "./now.tsx";
 import { reportKeys, reports, reportStore, type Report } from "./reports.ts";
 import { RhythmCard, summary } from "./rhythm.tsx";
@@ -87,25 +87,6 @@ const RightNow = memo(RightNowCard);
 const PlanFit = memo(PlanFitCard);
 
 type Connections = NonNullable<ViewProps["overview"]["connections"]>;
-
-/**
- * Monthly cost in US dollars from the Wallet: 0 for a free or included plan. Null is unknown, with the reason in
- * `note`: no cost entry, the Wallet did not load, or the price is in a currency with no exchange rate.
- */
-function monthlyUsd(
-  cost: Parameters<typeof monthlyOf>[0],
-  perUsd: Readonly<Partial<Record<string, number>>> | null,
-  walletFailed: boolean,
-): { readonly usd: number | null; readonly note: string } {
-  if (walletFailed) return { usd: null, note: "价格不可用" };
-  // A free plan, or one included in another subscription, is a known $0: monthlyOf returns zero for it.
-  const monthly = monthlyOf(cost);
-  if (monthly === null) return { usd: null, note: "未设置价格" };
-  const usd = convert(monthly, "USD", perUsd ?? {});
-  return usd === null
-    ? { usd: null, note: `价格以 ${monthly.currency} 计，无汇率` }
-    : { usd: usd.minor / 100, note: "" };
-}
 
 const wholeDays = (days: number): string => `${Math.floor(days)}天`;
 
@@ -190,7 +171,10 @@ function AnalyticsBoard(props: { readonly connections: Connections }) {
     [connections, wallet.book.costs, wallet.loadFailed, rates.perUsd],
   );
   const costs = useMemo(() => new Map(priced.map((item) => [item.id, item.usd])), [priced]);
-  const priceNotes = useMemo(() => new Map(priced.map((item) => [item.id, item.note])), [priced]);
+  const priceNotes = useMemo(
+    () => new Map(priced.map((item) => [item.id, zhMessage(item.note)])),
+    [priced],
+  );
   const history = state.kind === "ready" ? state.history : null;
   // History reaches back 90 days; the rhythm and the actions read the last 30 of them.
   const analytics = useMemo(

@@ -15,6 +15,7 @@ import { createApp, version } from "./app.ts";
 import { bootstrap } from "./bootstrap.ts";
 import { bindFirstFree, resolveCandidates, savePort } from "./port.ts";
 import { Scheduler } from "./scheduler.ts";
+import { reportOf } from "./telemetry-exceptions.ts";
 import { runService, systemServiceDeps } from "./service.ts";
 import { insideDocker, runUpdate, systemUpdateDeps } from "./update.ts";
 
@@ -120,10 +121,13 @@ const scheduler = new Scheduler({
   retentionDays: () => ctx.settings.get().historyRetentionDays,
   afterTick: (now) => ctx.dispatcher.dispatch(now).then(() => undefined),
   log: ctx.log,
+  report: (where, error) => ctx.telemetry.captureException(reportOf(error, where, "server")),
 });
 scheduler.start();
 // Fetches the Wallet's exchange rates now and every 24 hours.
 ctx.exchangeRates.start();
+// Anonymous usage pings, unless the owner or HEADROOM_TELEMETRY turned them off (ADR 0007).
+ctx.telemetry.start();
 
 server.reload({ fetch: createApp(ctx).fetch });
 if (explicitPort === undefined) {
@@ -148,6 +152,7 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   ctx.log("info", `received ${signal}, shutting down`);
   ctx.exchangeRates.stop();
+  ctx.telemetry.stop();
   try {
     const drained = await Promise.race([
       scheduler.stop().then(() => true),

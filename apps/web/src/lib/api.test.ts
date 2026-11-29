@@ -165,13 +165,17 @@ describe("demo mode guard", () => {
   afterEach(() => {
     devicePrefs().setDemo(false);
   });
-  test("Demo Mode shows synthetic devices without a request", async () => {
+  test("Demo Mode shows synthetic devices and an agent without a request", async () => {
     const prefs = devicePrefs();
     prefs.setDemo(true);
     const calls = stub({ tokens: [{ key: "must-not-be-read" }] });
     try {
       const { tokens } = await api.tokens();
-      expect(tokens.map((token) => token.id)).toEqual(["demo-token-studio", "demo-token-desk"]);
+      expect(tokens.map((token) => token.id)).toEqual([
+        "demo-token-studio",
+        "demo-token-desk",
+        "demo-token-agent",
+      ]);
       expect(JSON.stringify(tokens)).not.toContain("must-not-be-read");
       expect(calls).toEqual([]);
     } finally {
@@ -346,5 +350,23 @@ describe("demo mode guard", () => {
     });
     expect(isDemoId("demo-1")).toBe(true);
     expect(isDemoId("c1")).toBe(false);
+  });
+});
+
+describe("usage stats and feedback", () => {
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  test("sendFeedback posts the message", async () => {
+    const calls = stub(null, 204);
+    await api.sendFeedback("hello");
+    expect(calls).toEqual([{ method: "POST", path: "/api/feedback", body: { message: "hello" } }]);
+  });
+
+  test("markView posts the view and swallows a failure", async () => {
+    const calls = stub({ error: "boom" }, 500);
+    await api.markView("wallet");
+    expect(calls[0]).toEqual({ method: "POST", path: "/api/usage/view", body: { view: "wallet" } });
   });
 });

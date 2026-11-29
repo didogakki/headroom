@@ -2,7 +2,7 @@
 
 **Status: implemented in `apps/server`. The web client in `apps/web` uses sessions; the app API uses tokens that read, and optionally change Refresh Every.**
 
-Every route lives under `/api`. Instants are epoch milliseconds. All routes except `/api/auth/*`, `/api/setup`, `/healthz` and `/api/app/v1/*` need a Better Auth session. Mutating routes also pass the cross-site guard. Error bodies are `{ "error": "<code>" }`.
+Every route lives under `/api`. Instants are epoch milliseconds. All routes except `/api/auth/*`, `/api/setup`, `/healthz`, `/api/app/v1/*` and `/api/mcp` need a Better Auth session. Mutating routes also pass the cross-site guard. Error bodies are `{ "error": "<code>" }`.
 
 ## Routes
 
@@ -24,9 +24,12 @@ Every route lives under `/api`. Instants are epoch milliseconds. All routes exce
 | `PUT /api/wallet/costs/:connectionId`, `DELETE /api/wallet/costs/:connectionId` | Set the cost of one connection, or clear it back to Not set |
 | `POST /api/wallet/top-ups`, `PUT /api/wallet/top-ups/:id`, `DELETE /api/wallet/top-ups/:id` | Record a top-up, edit one, or remove one |
 | `GET /api/exchange-rates`, `POST /api/exchange-rates/refresh` | The daily reference rates the Wallet converts with; the POST fetches them again now, at most once a minute, and touches no account |
+| `GET /api/version` | The running version and a newer release, if any, see [Version](#version-and-usage) |
+| `POST /api/usage/view`, `POST /api/usage/action`, `POST /api/usage/error`, `POST /api/feedback` | The page the web app opened, and the owner's feedback message, see [Version](#version-and-usage) |
 | `GET /api/tokens`, `POST /api/tokens`, `DELETE /api/tokens/:id` | Session-only device token management, see [API tokens](#api-tokens) |
 | `GET /api/app/v1/feed?tz=<minutes>` | Token-only account feed, notices and Wallet summary, see [App feed](#app-feed) |
 | `GET /api/app/v1/whoami` | Token-only API version, server version, token name and scopes |
+| `POST /api/mcp` | Token-only, any scope: read-only MCP server for AI agents, see [MCP](#mcp) |
 | `GET /api/notices/read`, `PUT /api/notices/read` | Session-only: the ids of notices marked read, and marking ids read or unread, see [Notice read state](#notice-read-state) |
 | `PUT /api/app/v1/notices/read` | Token-only, any scope: mark notices read or unread, see [Notice read state](#notice-read-state) |
 | `PUT /api/app/v1/settings/refresh` | Token-only, `refresh` scope: set Refresh Every, see [API tokens](#api-tokens) |
@@ -42,13 +45,13 @@ The server keeps one set of read notice ids for the owner. A notice id is the sa
 
 ## API tokens
 
-Settings, Devices lets the owner name, create and revoke a token. `POST /api/tokens` accepts only `{ name, refresh? }`, the name trimmed to 1-40 characters. `refresh: true` adds the `refresh` scope (D44). It returns `{ id, name, key }` once. `GET /api/tokens` returns `{ tokens }`; each entry has `id`, `name`, `prefix`, `start`, `createdAt`, `lastUsedAt`, `expiresAt` and `scopes`. The last two times can be null. It never returns the key or its hash. `DELETE /api/tokens/:id` returns `{ success: true }`, or 404 `not_found`. These routes require a session; mutations also pass the cross-site guard. Responses use `Cache-Control: no-store`.
+Settings, Devices lets the owner name, create and revoke a device token; Settings, Agents creates and revokes agent tokens. `POST /api/tokens` accepts only `{ name, refresh?, kind? }`, the name trimmed to 1-40 characters. `refresh: true` adds the `refresh` scope (D44). `kind` is `device` (the default) or `agent`, see [the data model](data-model.md#api-tokens). It returns `{ id, name, key, kind, mcpUrl }` once; `mcpUrl` is `HEADROOM_PUBLIC_URL` plus `/api/mcp`, or null without a public URL, and the dashboard then shows its own origin. `GET /api/tokens` returns `{ tokens, mcpUrl }`, where `mcpUrl` is the same address as in the create answer, so the Agents tab can show it before any token exists; each entry has `id`, `name`, `prefix`, `start`, `createdAt`, `lastUsedAt`, `expiresAt`, `scopes` and `kind`. The last two times can be null. It never returns the key or its hash. `DELETE /api/tokens/:id` returns `{ success: true }`, or 404 `not_found`. These routes require a session; mutations also pass the cross-site guard. Responses use `Cache-Control: no-store`.
 
 The Better Auth API key plugin stores a hash, assigns `{ app: ["read"] }`, or `{ app: ["read", "refresh"] }` when the owner opted in, and has API key sessions disabled. Its HTTP management endpoints are blocked; only the Headroom routes above manage tokens. Tokens have no expiry by default. The plugin checks expiry, revocation and permission on each app request. Its per-key rate limit is off: its window resets only after a quiet minute, so steady polling would lock a valid token out. The address limit on failed guesses still applies.
 
 `/api/app/v1/*` accepts only `Authorization: Bearer <token>`. A session cookie or `x-api-key` cannot authenticate it. GET and HEAD are allowed, except on `/api/app/v1/settings/refresh` and `/api/app/v1/notices/read`, which allow only PUT; other methods return 405 `method_not_allowed` with the matching `Allow`. Missing, invalid, expired, revoked or unscoped keys return 401 `invalid_token`. Ten failed attempts from one client address within a minute block further attempts with 429 `rate_limited` and `Retry-After`. This bounded, in-memory limit resets on server restart and uses the same trusted-proxy policy as sign-in. A token cannot authenticate any session route. A token can change two things. Read marks need no scope beyond `read` (see [Notice read state](#notice-read-state)). Refresh Every needs the `refresh` scope: `PUT /api/app/v1/settings/refresh` takes `{ refreshIntervalMinutes }`, one of the Refresh Every options, saves it and returns it. Any other key or value is 400 `invalid_body`. A valid token without the scope gets 403 `missing_permission`, which does not count as a failed attempt.
 
-`GET /api/app/v1/whoami` returns `{ apiVersion: 1, serverVersion, tokenName, scopes }`, so a client knows whether it may change Refresh Every. Both app responses are validated against the Zod schemas in `packages/view-model/src/app-feed.ts`. Demo Mode hides the real token list and refuses token changes; the static demo returns an empty list and the usual demo refusal.
+`GET /api/app/v1/whoami` returns `{ apiVersion: 1, serverVersion, tokenName, scopes }`, so a client knows whether it may change Refresh Every. Both app responses are validated against the Zod schemas in `packages/view-model/src/app-feed.ts`. Demo Mode hides the real token list and refuses token changes; the static demo returns an empty list with a null `mcpUrl` and the usual demo refusal.
 
 ## App feed
 
@@ -79,6 +82,23 @@ The Wallet total uses the owner's display currency and the server's stored excha
 The route sends `Cache-Control: no-store` and a strong `ETag`, the quoted SHA-256 hash of the exact JSON body. A matching `If-None-Match` returns 304 with the ETag and no body. A list of validators, weak validators and `*` are accepted for GET and HEAD. Content changes, including notice changes, produce a new body and validator. The route keeps up to eight offset representations in process memory; eviction or restart can produce a new `generatedAt`.
 
 `mise run mac:contract` writes `apps/macos/Contract/openapi.json` from the feed and whoami Zod schemas with `z.toJSONSchema()`. The OpenAPI 3.1 document has sorted keys and stable formatting. `mise run check` runs its `--check` mode and fails if the committed file differs. It builds no Swift code.
+
+## MCP
+
+`POST /api/mcp` is a Model Context Protocol server for AI agents ([ADR 0006](../decisions/0006-mcp-server.md)). It takes any app token in `Authorization: Bearer`, through the same guard as the [App feed](#app-feed) but with its own failed-attempt window, so an agent retrying a revoked token cannot lock the Mac app out. A session cookie does not authenticate it, and no tool uses the `refresh` scope. A 401 carries `WWW-Authenticate: Bearer`; Headroom offers no OAuth, so `/.well-known/*` answers 404. Only POST is allowed; other methods return 405 with `Allow: POST`. Responses carry `Cache-Control: no-store`. The official SDK's `createMcpHandler` serves the 2026-07-28 revision and answers 2025-era clients statelessly, so there is no MCP session. A 2026-07-28 tool call answers in one JSON body; the 2025-era fallback answers each request as a short SSE stream. The SDK keeps a stream open only for a `subscriptions/listen` request, and nothing publishes to it.
+
+Settings, Agents shows the setup for Claude Code, Codex and Cursor, and the address and header for any other client. Its Create Token button makes a read-only token named after the client; the snippet shows the token once, in that tab only.
+
+Two tools, both annotated read-only and idempotent, answer in short plain text with relative times:
+
+| Tool | Input | Answer |
+| --- | --- | --- |
+| `status` | `provider` (optional) | Each account's limits now: percent left, reset, the pace projection from the feed's `runsOutAt`, charges with caps, banked resets, the monthly plan total and the next limit to come back |
+| `history` | `days` 7, 30 or 90 (default 30), `provider` (optional) | Each account's main limit from stored readings: windows, average and highest peak, times at the limit and hours locked, early resets, the Plan fit verdict and the estimated unused plan cost |
+
+Neither tool collects from a provider or changes state. An account on a private interface carries `private API` in its header, and a private metric on an official account carries `(private)`. A reset time that has passed reads `reset due, not read since`. `history` leaves out paused and disconnected accounts, as Plan fit does, and says so when no active account has a percentage limit. It always reads the 90 days the reader keeps, so a window that ends inside a shorter span still counts, and judges only windows that end inside `days`. It uses the Analytics model in `@headroom/view-model/analytics` and the [History](#history) reader in the time zone the dashboard asked for last, so it reuses the dashboard's fold. No answer carries an internal id, provider account id, credential or raw response.
+
+Add it to Claude Code with `claude mcp add --transport http headroom https://<host>/api/mcp --header "Authorization: Bearer <token>"`; other clients take the same URL and header.
 
 ## History
 
@@ -135,6 +155,7 @@ The response carries no provider account id or workspace id. The detail route is
 | `keepInactiveLast` | boolean (the Detailed view keeps paused and disconnected accounts at the bottom) | true |
 | `historyRetentionDays` | 30, 90, 180, 365 (how long snapshots and sync runs are kept; the newest of each per connection is always kept) | 90 |
 | `accountActions` | boolean | false |
+| `usageStats` | boolean (send the anonymous usage pings; `HEADROOM_TELEMETRY=false` overrides it, see [ADR 0007](../decisions/0007-usage-stats.md)) | true |
 | `providers` | An object keyed by provider name; each value is `{ "hideZeroBalance": boolean }` (leave every balance figure of the provider out of its panels while it is exactly 0; spend figures stay). Only Claude offers it so far, covering Usage Credits and Cloud Credits; the Settings Providers tab shows the switch only for providers it applies to | `{}` |
 | `notifications` | An object, see below | see below |
 | `walletCurrency` | One of the Wallet currencies, or null (follow the browser's locale) | null |
@@ -144,6 +165,12 @@ The response carries no provider account id or workspace id. The detail route is
 `PUT /api/order` takes `{ providers, accounts }`: `providers` is a list of provider names and `accounts` maps a provider to a list of connection ids. It needs a session and returns `400 invalid_body` for a duplicate or unknown provider, or a connection id that is duplicated, unknown or on another provider. Partial input is allowed: providers not listed follow the listed ones in default order, and connections not listed follow the listed ones within their provider. All writes happen in one transaction, so a rejected request changes nothing. The response is the full effective order, `{ providers, accounts }`, with `accounts` holding every provider that has connections. A new connection has no position and lands last in its provider; reconnect and disconnect leave the other positions alone.
 
 The scheduler reads `refreshIntervalMinutes` on every tick, so a change applies without a restart. The overview reports it as `refreshIntervalMs`. It reads `historyRetentionDays` each time it prunes, so that change needs no restart either (D29).
+
+## Version and usage
+
+`GET /api/version` needs a session and returns `{ version, update }`. `update` is `{ version, notesUrl }` when GitHub's latest release is newer than the running server, otherwise null. The server asks GitHub at most once a day and keeps the last answer when a check fails ([ADR 0007](../decisions/0007-usage-stats.md)).
+
+`POST /api/usage/view` takes `{ view }`, one of `overview`, `detailed`, `compare`, `timeline`, `wallet`, `analytics` or `connect`, and answers `204`; the usage stats report it in the next hourly event. `POST /api/usage/action` takes `{ action }`, currently only `update_opened`, and answers `204`. `POST /api/usage/error` takes `{ type, where, stack }`: `where` is `render`, `window` or `promise`, and the stack is at most 16,000 characters. The server keeps the error class and cleaned frames, never the message, and answers `204`. `POST /api/feedback` takes `{ message }`, 1 to 2,000 characters after trimming, and answers `204` once PostHog accepted it, `400 invalid_body`, `429 feedback_too_soon` within 30 seconds of the last message, or `503` with `feedback_unavailable` (the build has no project key) or `feedback_failed`. Both need a session.
 
 ## Wallet
 

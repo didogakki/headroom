@@ -124,7 +124,7 @@ export interface WalletTopUp extends TopUp {
 
 /** A list price Headroom suggests when the owner sets a cost. A starting value only; the owner's entry wins. */
 export interface PriceSuggestion {
-  /** For example "Max 20x". */
+  /** For example "Ultra". */
   readonly label: string;
   readonly price: Money;
   readonly cycle: Cycle;
@@ -237,6 +237,25 @@ export function monthlyOf(cost: Cost | null): Money | null {
   if (cost.kind !== "paid") return { minor: 0, currency: "USD" };
   const minor = cost.cycle === "annual" ? Math.round(cost.price.minor / 12) : cost.price.minor;
   return { minor, currency: cost.price.currency };
+}
+
+/**
+ * Monthly cost in US dollars from the Wallet: 0 for a free or included plan. Null is unknown, with the reason in
+ * `note`: no cost entry, the Wallet did not load, or the price is in a currency with no exchange rate.
+ */
+export function monthlyUsd(
+  cost: Cost | null,
+  perUsd: Readonly<Partial<Record<string, number>>> | null,
+  walletFailed: boolean,
+): { readonly usd: number | null; readonly note: string } {
+  if (walletFailed) return { usd: null, note: "Price unavailable" };
+  // A free plan, or one included in another subscription, is a known $0: monthlyOf returns zero for it.
+  const monthly = monthlyOf(cost);
+  if (monthly === null) return { usd: null, note: "Price not set" };
+  const dollars = convert(monthly, "USD", perUsd ?? {});
+  return dollars === null
+    ? { usd: null, note: `Price in ${monthly.currency}, no rate` }
+    : { usd: dollars.minor / 100, note: "" };
 }
 
 const usageSpendMetrics: Partial<Record<Provider, { key: string; label: string }>> = {
@@ -363,8 +382,9 @@ const catalog: Partial<Record<Provider, readonly CatalogEntry[]>> = {
     // https://claude.com/pricing
     entry("Pro", 20, "monthly", ["pro"]),
     entry("Pro annual", 200, "annual", ["pro"]),
-    entry("Max 5x", 100, "monthly", ["max5x", "max"]),
-    entry("Max 20x", 200, "monthly", ["max20x", "max"]),
+    // Max 5x became Max and Max 20x became Ultra on 2026-10-30; older labels still say "max".
+    entry("Max", 100, "monthly", ["max5x", "max"]),
+    entry("Ultra", 200, "monthly", ["ultra", "max20x"], ["max"]),
   ],
   codex: [
     // https://learn.chatgpt.com/docs/pricing
